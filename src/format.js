@@ -41,3 +41,18 @@ export const ROLE_LABELS = {
 }
 
 export const roleLabel = role => ROLE_LABELS[role] ?? role ?? '—'
+
+/** Date locale du jour au format AAAA-MM-JJ (comparable aux colonnes `date`). */
+export const todayIso = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+export const isUpcoming = isoDate => typeof isoDate === 'string' && isoDate >= todayIso()
+
+export const fileSize = bytes => {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} o`
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} Ko`
+  return `${(n / (1024 * 1024)).toFixed(1).replace('.', ',')} Mo`
+}

@@ -1,9 +1,15 @@
 import type { Config, Context } from "@netlify/functions";
-import { authorize, jsonError, readBuildingSlug } from "../lib/auth.mts";
+import { and, eq, gte, sql } from "drizzle-orm";
+import { db } from "../../db/index.js";
+import { tickets } from "../../db/schema.js";
+import { authorize, HttpError, jsonError, readBuildingSlug } from "../lib/auth.mts";
 import {
-  assertTicketStatus, changeTicketStatus, createTicket, loadTicketTimeline, readString,
+  assertTicketStatus, changeTicketStatus, createTicket, loadTicketTimeline, readJson, readString,
   serializeTicket,
 } from "../lib/data.mts";
+
+/** Plafond de signalements par tablette et par heure, contre l'abus depuis les communs. */
+const TERMINAL_HOURLY_LIMIT = 12;
 
 /**
  * Création et mise à jour des signalements.
@@ -22,7 +28,18 @@ export default async (req: Request, context: Context) => {
         require: "tickets:create",
       });
 
-      const body = await req.json().catch(() => ({}));
+      if (ctx.principal.kind === "terminal") {
+        const since = new Date(Date.now() - 60 * 60 * 1000);
+        const [{ count }] = await db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(tickets)
+          .where(and(eq(tickets.reporterTerminalId, ctx.principal.terminalId), gte(tickets.createdAt, since)));
+        if (count >= TERMINAL_HOURLY_LIMIT) {
+          throw new HttpError(429, "Trop de signalements depuis cet écran. Réessayez plus tard ou contactez le syndic.");
+        }
+      }
+
+      const body = await readJson(req);
       const category = readString(body.category, "catégorie", { max: 60 });
 
       const ticket = await createTicket(ctx, {
@@ -48,7 +65,7 @@ export default async (req: Request, context: Context) => {
         require: "tickets:update",
       });
 
-      const body = await req.json().catch(() => ({}));
+      const body = await readJson(req);
       const status = assertTicketStatus(body.status);
       const note = readString(body.note, "note", { max: 500, required: false });
 

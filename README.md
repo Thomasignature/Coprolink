@@ -24,8 +24,14 @@ migration déjà appliquée — ajoutez-en une nouvelle.
 
 ### Tables
 
-`buildings`, `users`, `building_members`, `tickets`, `ticket_updates`,
-`announcements`, `events`, `documents`, `terminals`, `audit_log`.
+`buildings`, `users`, `building_members`, `pending_members`, `tickets`,
+`ticket_updates`, `announcements`, `events`, `documents`, `terminals`,
+`contractor_links`, `audit_log`.
+
+Les fichiers des documents sont stockés dans **Netlify Blobs** (magasin
+`documents`). Sur un déploiement de prévisualisation, les écritures et
+suppressions vont dans un magasin propre au déploiement : une prévisualisation
+ne peut jamais effacer un fichier de production.
 
 ### Rôles et autorisation
 
@@ -36,7 +42,7 @@ peut être gestionnaire d'un immeuble et copropriétaire d'un autre.
 | --- | --- |
 | `resident` | Lit l'immeuble, crée des signalements, voit ses propres demandes et sa propre situation financière |
 | `council_member` | Idem, plus la totalité des demandes et le journal d'audit |
-| `manager` | Idem, plus le changement de statut, les communications, l'agenda, les écrans et les accès |
+| `manager` | Idem, plus le changement de statut, les communications, l'agenda, les documents, la fiche immeuble, la situation financière des lots, les liens prestataires, les écrans et les accès |
 | `platform_admin` | Idem sur tout immeuble |
 
 `platform_admin` n'est **pas** attribuable via l'API : il se règle dans
@@ -71,8 +77,8 @@ sont pas disponibles avec `vite` seul.
 1. **Déployer** le site (Netlify détecte Vite ; `netlify.toml` suffit). La base
    de données et Identity sont provisionnées automatiquement, et les migrations
    sont appliquées au déploiement.
-2. **Restreindre les inscriptions** : dans Netlify, onglet *Identity*, passer
-   *Registration* sur **Invite only**. Sinon, n'importe quel visiteur peut créer
+2. **Restreindre les inscriptions** : Identity doit être en **Invite only**
+   (c'est le cas sur ce projet). Sinon, n'importe quel visiteur peut créer
    un compte, et le premier arrivé pourrait réclamer l'immeuble initial.
    En complément ou en remplacement, définir la variable d'environnement
    `COPROLINK_SETUP_TOKEN` : la création d'un immeuble exigera alors ce jeton.
@@ -92,6 +98,21 @@ sont pas disponibles avec `vite` seul.
    appartenance réelle à la première connexion de cette adresse — utile
    seulement si les inscriptions libres sont autorisées, sinon relancer
    l'invitation depuis cette même liste une fois Identity joignable.
+
+## Mode prestataire
+
+Depuis la fiche d'un ticket (*Espace syndic → Demandes*), le gestionnaire crée
+un **lien d'intervention** pour un prestataire, valable 7 à 90 jours. Le lien
+n'est affiché qu'une fois (copie ou e-mail prérempli) ; seul son SHA-256 est
+conservé.
+
+Sans compte, le prestataire voit uniquement la fiche technique de ce ticket
+(catégorie, lieu, description, adresse, contact) — jamais l'identité du
+signalant — et peut : confirmer une date de passage, signaler qu'il est sur
+place, ajouter une note, clôturer. Chaque geste est écrit dans l'historique du
+ticket et le journal d'audit. Le lien est révocable à tout moment et devient
+inactif à son expiration ; il reste consultable mais non modifiable une fois
+l'intervention clôturée.
 
 ## Mode tablette / kiosque
 
@@ -131,12 +152,21 @@ rafraîchit chaque minute.
 | `GET` | `/api/display` | Jeton de terminal uniquement |
 | `POST` | `/api/tickets` | `tickets:create` (tous les rôles, terminal si autorisé) |
 | `PATCH` | `/api/tickets/:reference` | `tickets:update` (gestionnaire) |
-| `POST` | `/api/announcements` | `announcements:manage` |
-| `POST` | `/api/events` | `events:manage` |
+| `POST DELETE` | `/api/announcements[/:id]` | `announcements:manage` |
+| `POST DELETE` | `/api/events[/:id]` | `events:manage` |
+| `PATCH` | `/api/building` | `building:manage` |
+| `POST` | `/api/documents` (multipart, 5 Mo max.) | `documents:manage` |
+| `PATCH DELETE` | `/api/documents/:id` | `documents:manage` |
+| `PUT` | `/api/documents/:id/file` (multipart) | `documents:manage` |
+| `GET` | `/api/documents/:id/file` | Public : membre ou terminal. Privé : `documents:read:private` |
+| `GET POST` | `/api/tickets/:reference/contractor-links` | `contractors:manage` |
+| `DELETE` | `/api/contractor-links/:id` | `contractors:manage` |
+| `GET POST` | `/api/contractor` | En-tête `x-contractor-token` (un seul ticket) |
+| `GET` | `/api/me/export` | Compte authentifié (export RGPD) |
 | `GET POST` | `/api/terminals` | `terminals:manage` |
 | `PATCH DELETE` | `/api/terminals/:id` | `terminals:manage` |
 | `GET POST` | `/api/members` | `members:manage` |
-| `PATCH DELETE` | `/api/members/:id` | `members:manage` |
+| `PATCH DELETE` | `/api/members/:id` | `members:manage` (montants : `finance:manage`) |
 | `POST` | `/api/setup` | Compte authentifié + verrou d'amorçage |
 
 ## Principes produit retenus
@@ -153,14 +183,30 @@ rafraîchit chaque minute.
 5. **Le hardware est une interface, pas le produit** : la valeur est dans la
    continuité des données et des processus.
 
-## Reste à faire avant un pilote réel
+## Avant l'ouverture au public
 
-- Stockage des fichiers de documents (Netlify Blobs) : seules leurs fiches sont
-  aujourd'hui référencées, la colonne `documents.storage_key` est prévue pour cela.
-- Notifications e-mail lors d'un changement de statut ou d'une communication.
-- Écrans d'administration manquants : édition des documents, du budget et de la
-  situation financière par lot.
-- Pages légales : politique de confidentialité, registre des traitements,
-  politique de conservation et contrat de sous-traitance RGPD.
+- **Compléter les pages légales** : `src/legal.jsx`, objet `LEGAL` en tête de
+  fichier. Tous les champs entre crochets (surlignés en jaune à l'écran) doivent
+  être remplacés : éditeur, adresse, BCE/TVA, contacts, durées de conservation,
+  juridiction.
+- Signer un **contrat de sous-traitance** (art. 28 RGPD) avec chaque syndic /
+  ACP cliente, et tenir le registre des traitements.
+- Optionnel : définir `COPROLINK_SETUP_TOKEN` pour verrouiller la création
+  d'immeubles supplémentaires.
+
+## Sécurité en production
+
+- En-têtes `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`,
+  HSTS (`netlify.toml`) et politique CSP stricte injectée au build
+  (`vite.config.js`).
+- Polices auto-hébergées (aucun appel à Google Fonts, aucun traceur).
+- Fichiers servis avec `Content-Security-Policy: sandbox` et `nosniff`, après
+  revérification des droits à chaque téléchargement.
+- Signalements depuis un terminal plafonnés à 12 par heure et par écran.
+
+## Feuille de route
+
+- Notifications e-mail (changement de statut, nouvelle communication) : à
+  brancher sur un service d'envoi transactionnel.
 - Ingestion d'e-mails entrants pour éviter la double saisie du syndic.
-- Mode prestataire avec lien sécurisé pour confirmer une intervention.
+- Pièces jointes photo sur les signalements.

@@ -14,7 +14,15 @@ export const STATUS_NEXT_STEP: Record<TicketStatus, string> = {
   resolved: "Dossier clôturé",
 };
 
-const STATUS_TIMELINE_LABEL: Record<TicketStatus, string> = {
+export const STATUS_LABEL: Record<TicketStatus, string> = {
+  new: "Nouveau",
+  in_progress: "En cours",
+  waiting: "En attente",
+  scheduled: "Planifié",
+  resolved: "Résolu",
+};
+
+export const STATUS_TIMELINE_LABEL: Record<TicketStatus, string> = {
   new: "Signalé",
   in_progress: "Pris en charge",
   waiting: "En attente d'un tiers",
@@ -46,7 +54,7 @@ export const writeAudit = async (
     buildingId: ctx.buildingId,
     actorUserId: ctx.principal.kind === "user" ? ctx.principal.userId : null,
     actorLabel: ctx.actorLabel,
-    actorRole: ctx.role ?? "terminal",
+    actorRole: ctx.role ?? ctx.principal.kind,
     action: entry.action,
     entityType: entry.entityType,
     entityId: String(entry.entityId),
@@ -115,6 +123,7 @@ export const changeTicketStatus = async (
   reference: string,
   nextStatus: TicketStatus,
   note: string,
+  nextStepOverride?: string,
 ) => {
   const [existing] = await db
     .select()
@@ -126,9 +135,22 @@ export const changeTicketStatus = async (
 
   const [updated] = await db
     .update(tickets)
-    .set({ status: nextStatus, nextStep: STATUS_NEXT_STEP[nextStatus], updatedAt: new Date() })
+    .set({ status: nextStatus, nextStep: nextStepOverride || STATUS_NEXT_STEP[nextStatus], updatedAt: new Date() })
     .where(eq(tickets.id, existing.id))
     .returning();
+
+  if (existing.status === nextStatus && note) {
+    // Même statut : la note est conservée comme simple étape d'historique.
+    await db.insert(ticketUpdates).values({
+      ticketId: existing.id,
+      label: "Note ajoutée",
+      note,
+      fromStatus: existing.status,
+      toStatus: nextStatus,
+      authorUserId: ctx.principal.kind === "user" ? ctx.principal.userId : null,
+      authorLabel: ctx.actorLabel,
+    });
+  }
 
   if (existing.status !== nextStatus) {
     await db.insert(ticketUpdates).values({
@@ -145,7 +167,7 @@ export const changeTicketStatus = async (
       action: "ticket.status_changed",
       entityType: "ticket",
       entityId: reference,
-      summary: `Le ticket ${reference} est passé de « ${existing.status} » à « ${nextStatus} ».`,
+      summary: `Le ticket ${reference} est passé de « ${STATUS_LABEL[existing.status as TicketStatus] ?? existing.status} » à « ${STATUS_LABEL[nextStatus]} ».`,
     });
   }
 
@@ -210,6 +232,29 @@ export const serializePublicTicket = (row: TicketRow, timeline: Timeline = []) =
   createdAt: row.createdAt.toISOString(),
   timeline: timeline.map((step) => ({ label: step.label, date: step.date })),
 });
+
+/**
+ * Lecture du corps JSON avec une limite de taille : un appel public (terminal,
+ * prestataire) ne doit pas pouvoir pousser une charge arbitraire en mémoire.
+ */
+export const readJson = async (req: Request, maxBytes = 32_000): Promise<Record<string, any>> => {
+  const text = await req.text().catch(() => "");
+  if (text.length > maxBytes) throw new HttpError(413, "Requête trop volumineuse");
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    throw new HttpError(400, "Corps JSON invalide");
+  }
+};
+
+export const readMoney = (value: unknown, field: string) => {
+  if (value === undefined || value === null || value === "") return undefined;
+  const n = typeof value === "number" ? value : Number(String(value).replace(",", "."));
+  if (!Number.isFinite(n) || Math.abs(n) > 1e10) throw new HttpError(422, `Montant « ${field} » invalide`);
+  return n.toFixed(2);
+};
 
 export const listBuildingTickets = async (buildingId: number, options: { onlyPublic?: boolean } = {}) => {
   const conditions = options.onlyPublic

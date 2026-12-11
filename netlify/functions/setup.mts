@@ -2,7 +2,7 @@ import type { Config } from "@netlify/functions";
 import { sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import {
-  announcements, buildingMembers, buildings, documents, events, tickets, ticketUpdates,
+  announcements, buildingMembers, buildings, events, tickets, ticketUpdates,
 } from "../../db/schema.js";
 import { HttpError, jsonError, requireUser } from "../lib/auth.mts";
 import { readString } from "../lib/data.mts";
@@ -117,12 +117,6 @@ const seedSampleContent = async (buildingId: number, userId: string) => {
   await db.insert(events).values([
     { buildingId, title: "Maintenance ascenseur", detail: "Entretien trimestriel", eventDate: inDays(12), eventTime: "08:30", isPublic: true },
     { buildingId, title: "Nettoyage du parking", detail: "Niveau -1 à libérer", eventDate: inDays(29), eventTime: "07:00", isPublic: true },
-  ]);
-
-  await db.insert(documents).values([
-    { buildingId, name: "Règlement d'ordre intérieur", fileType: "PDF", access: "public" },
-    { buildingId, name: "Consignes incendie", fileType: "PDF", access: "public" },
-    { buildingId, name: "PV Assemblée générale", fileType: "PDF", access: "private" },
   ]);
 
   const [sample] = await db

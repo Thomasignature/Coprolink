@@ -1,11 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
   Activity, ArrowLeft, Bell, BookOpen, Building2, CalendarDays, Check, ChevronRight, CircleDashed,
-  CircleCheckBig, Clock3, ExternalLink, FileText, Gauge, Home, Info, LayoutDashboard, LogOut, Mail,
-  MessageSquareText, Plus, Search, ShieldCheck, Smartphone, Sparkles, TicketCheck, Trash2, Users,
-  WalletCards, Wrench, X,
+  CircleCheckBig, Clock3, Copy, ExternalLink, FileText, Gauge, Home, Info, LayoutDashboard, Link2, LogOut, Mail,
+  MessageSquareText, Pencil, Phone, Plus, Repeat, Search, Settings, ShieldCheck, Smartphone, Sparkles, TicketCheck,
+  Trash2, Upload, UserRound, Users, WalletCards, Wrench, X,
 } from 'lucide-react'
-import { dayAndTime, dayNumber, longDate, metaFor, money, monthShort, roleLabel, shortDate, statusMeta, timelineDate } from './format.js'
+import { api } from './api.js'
+import { AccountModal } from './account.jsx'
+import { LegalLinks } from './legal.jsx'
+import {
+  dayAndTime, dayNumber, fileSize, isUpcoming, longDate, metaFor, money, monthShort, roleLabel, shortDate,
+  statusMeta, timelineDate,
+} from './format.js'
 
 export function Logo({ compact = false }) {
   return (
@@ -21,7 +27,7 @@ export function Logo({ compact = false }) {
  * focus initial. Sans cela, l'application était inutilisable au clavier et
  * inaudible pour un lecteur d'écran.
  */
-function Modal({ onClose, labelledBy, className = 'modal-card', backdropClass = 'modal-backdrop', children }) {
+export function Modal({ onClose, labelledBy, className = 'modal-card', backdropClass = 'modal-backdrop', children }) {
   const panel = useRef(null)
   useEffect(() => {
     const onKey = e => { if (e.key === 'Escape') onClose() }
@@ -96,26 +102,73 @@ function NavItem({ icon, label, badge, active, onClick }) {
   )
 }
 
-function AgendaRow({ e }) {
+function AgendaRow({ e, onDelete, past = false }) {
   return (
-    <div className="agenda-row">
+    <div className={'agenda-row' + (past ? ' past' : '') + (onDelete ? ' with-action' : '')}>
       <div className="agenda-date"><strong>{dayNumber(e.eventDate)}</strong><span>{monthShort(e.eventDate)}</span></div>
-      <div><strong>{e.title}</strong><p>{e.detail}</p></div>
+      <div><strong>{e.title}</strong><p>{e.detail}{e.isPublic === false ? ' · non affiché dans les communs' : ''}</p></div>
       <time>{e.eventTime}</time>
+      {onDelete && (
+        <button className="icon-btn sm" onClick={() => onDelete(e)} aria-label={`Supprimer ${e.title}`}><Trash2 size={16} /></button>
+      )}
     </div>
   )
 }
 
-function DocumentTile({ d, onOpen }) {
+/** Agenda séparé en dates à venir et dates passées. */
+function AgendaList({ events, onDelete, emptyText = "L'agenda est vide pour le moment." }) {
+  const upcoming = events.filter(e => isUpcoming(e.eventDate))
+  const past = events.filter(e => !isUpcoming(e.eventDate)).reverse()
+  if (events.length === 0) return <EmptyState icon={<CalendarDays />} title="Aucune date" text={emptyText} />
   return (
-    <button className="document-tile" onClick={() => onOpen(d)}>
+    <div className="agenda-list">
+      {upcoming.length === 0 && <p className="muted-p">Aucune date à venir.</p>}
+      {upcoming.map(e => <AgendaRow key={e.id} e={e} onDelete={onDelete} />)}
+      {past.length > 0 && (
+        <details className="past-events">
+          <summary>Dates passées ({past.length})</summary>
+          {past.map(e => <AgendaRow key={e.id} e={e} onDelete={onDelete} past />)}
+        </details>
+      )}
+    </div>
+  )
+}
+
+function DocumentTile({ d, onOpen, href }) {
+  const meta = `${d.fileType}${d.sizeBytes ? ` · ${fileSize(d.sizeBytes)}` : ''} · mis à jour le ${longDate(d.updatedOn)}${d.access === 'private' ? ' · réservé aux copropriétaires' : ''}`
+  const body = (
+    <>
       <div className="doc-icon"><FileText /></div>
       <div>
         <strong>{d.name}</strong>
-        <span>Mis à jour le {longDate(d.updatedOn)}{d.access === 'private' ? ' · privé' : ''}</span>
+        <span>{d.available ? meta : 'Fichier en attente de dépôt par le syndic'}</span>
       </div>
-      <ExternalLink size={18} />
+      {d.available && <ExternalLink size={18} />}
+    </>
+  )
+  if (href && d.available) {
+    return <a className="document-tile" href={href} target="_blank" rel="noopener">{body}</a>
+  }
+  return (
+    <button className={'document-tile' + (d.available ? '' : ' unavailable')} onClick={() => onOpen?.(d)} disabled={!d.available}>
+      {body}
     </button>
+  )
+}
+
+/** Visionneuse plein écran pour la tablette des communs (pas d'onglet, pas de téléchargement). */
+function DocumentViewer({ doc, onClose }) {
+  useEffect(() => () => URL.revokeObjectURL(doc.url), [doc.url])
+  return (
+    <Modal onClose={onClose} className="modal-card viewer-card" labelledBy="viewer-title">
+      <div className="modal-head">
+        <div><span className="overline">Document</span><h2 id="viewer-title">{doc.name}</h2></div>
+        <button className="icon-btn" onClick={onClose} aria-label="Fermer"><X /></button>
+      </div>
+      {doc.type.startsWith('image/')
+        ? <img className="viewer-frame" src={doc.url} alt={doc.name} />
+        : <iframe className="viewer-frame" src={doc.url} title={doc.name} />}
+    </Modal>
   )
 }
 
@@ -141,13 +194,23 @@ export function DisplayView({ data, onReport, onRefresh, setToast }) {
   const [tab, setTab] = useState('home')
   const [reportOpen, setReportOpen] = useState(false)
   const [selected, setSelected] = useState(null)
+  const [viewer, setViewer] = useState(null)
   const active = data.tickets
+
+  const openDocument = async d => {
+    try {
+      const file = await api.openTerminalDocument(d.id)
+      setViewer({ ...file, name: d.name })
+    } catch (error) {
+      setToast(error.message)
+    }
+  }
 
   useEffect(() => {
     let timer
     const reset = () => {
       clearTimeout(timer)
-      timer = setTimeout(() => { setTab('home'); setReportOpen(false); setSelected(null) }, 120000)
+      timer = setTimeout(() => { setTab('home'); setReportOpen(false); setSelected(null); setViewer(null) }, 120000)
     }
     const handlers = ['pointerdown', 'keydown']
     handlers.forEach(e => addEventListener(e, reset))
@@ -174,6 +237,9 @@ export function DisplayView({ data, onReport, onRefresh, setToast }) {
           <span>{data.building.name}</span>
           <small>{data.building.address}</small>
         </div>
+        {data.building.emergencyPhone && (
+          <div className="display-emergency"><Phone size={16} /><span>Urgence</span><strong>{data.building.emergencyPhone}</strong></div>
+        )}
         <Clock />
       </header>
       <section className="display-main">
@@ -181,7 +247,10 @@ export function DisplayView({ data, onReport, onRefresh, setToast }) {
           {tab === 'home' && (
             <>
               <div className="building-status">
-                <div><span className="pulse-dot" /><strong>Tout fonctionne normalement</strong></div>
+                <div>
+                  <span className={'pulse-dot' + (active.length ? ' busy' : '')} />
+                  <strong>{active.length ? 'Interventions suivies par le syndic' : 'Tout fonctionne normalement'}</strong>
+                </div>
                 <p>{headline}</p>
               </div>
               <div className="display-grid">
@@ -218,11 +287,7 @@ export function DisplayView({ data, onReport, onRefresh, setToast }) {
           {tab === 'agenda' && (
             <div className="big-panel full">
               <PageTitle kicker="Agenda" title="Prochaines dates" onBack={() => setTab('home')} />
-              <div className="agenda-list">
-                {data.events.length === 0
-                  ? <EmptyState icon={<CalendarDays />} title="Aucune date" text="L'agenda est vide pour le moment." />
-                  : data.events.map(e => <AgendaRow key={e.id} e={e} />)}
-              </div>
+              <AgendaList events={data.events} />
             </div>
           )}
           {tab === 'docs' && (
@@ -231,9 +296,7 @@ export function DisplayView({ data, onReport, onRefresh, setToast }) {
               <div className="document-grid">
                 {data.documents.length === 0
                   ? <EmptyState icon={<FileText />} title="Aucun document" text="Les documents publics apparaîtront ici." />
-                  : data.documents.map(d => (
-                    <DocumentTile key={d.id} d={d} onOpen={() => setToast('Le stockage des documents n\'est pas encore activé')} />
-                  ))}
+                  : data.documents.map(d => <DocumentTile key={d.id} d={d} onOpen={openDocument} />)}
               </div>
             </div>
           )}
@@ -252,6 +315,7 @@ export function DisplayView({ data, onReport, onRefresh, setToast }) {
         <ReportModal onClose={() => setReportOpen(false)} onSubmit={onReport} setToast={setToast} />
       )}
       {selected && <TicketModal ticket={selected} onClose={() => setSelected(null)} publicView />}
+      {viewer && <DocumentViewer doc={viewer} onClose={() => setViewer(null)} />}
     </main>
   )
 }
@@ -300,10 +364,48 @@ function NextEvent({ event }) {
  * Espace copropriétaire.
  * ------------------------------------------------------------------ */
 
-export function ResidentView({ data, session, onReport, onLogout, setToast }) {
+/** Sélecteur d'immeuble, visible seulement pour un compte rattaché à plusieurs immeubles. */
+function BuildingSwitcher({ nav, space }) {
+  if (!nav || nav.memberships.length < 2) return null
+  return (
+    <label className="building-switcher">
+      <span className="overline">Immeuble</span>
+      <select value={nav.slug} onChange={e => nav.switchBuilding(e.target.value, space)} aria-label="Changer d'immeuble">
+        {nav.memberships.map(m => <option key={m.buildingSlug} value={m.buildingSlug}>{m.buildingName}</option>)}
+      </select>
+    </label>
+  )
+}
+
+function SideFooter({ onLogout, onAccount, switchLabel, onSwitch }) {
+  return (
+    <div className="side-bottom">
+      {onSwitch && <button onClick={onSwitch}><Repeat /> {switchLabel}</button>}
+      <button onClick={onAccount}><UserRound /> Mon compte</button>
+      <button onClick={onLogout}><LogOut /> Se déconnecter</button>
+      <LegalLinks className="legal-links small" />
+    </div>
+  )
+}
+
+function ActivityFeed({ activity, limit }) {
+  const rows = limit ? activity.slice(0, limit) : activity
+  if (rows.length === 0) return <p className="muted-p">Aucune activité enregistrée.</p>
+  return (
+    <div className="activity-feed">
+      {rows.map(a => (
+        <div key={a.id}><span /><p>{a.summary}<small>{a.actorLabel} · {dayAndTime(a.createdAt)}</small></p></div>
+      ))}
+    </div>
+  )
+}
+
+export function ResidentView({ data, session, onReport, onLogout, setToast, actions, nav, isManager }) {
   const [section, setSection] = useState('overview')
   const [report, setReport] = useState(false)
+  const [account, setAccount] = useState(false)
   const openCount = data.myTickets.filter(t => t.status !== 'resolved').length
+  const canSeeJournal = data.capabilities.includes('audit:read')
 
   return (
     <main className="app-shell">
@@ -313,37 +415,51 @@ export function ResidentView({ data, session, onReport, onLogout, setToast }) {
           <Building2 />
           <div><strong>{data.building.name}</strong><span>{data.member?.unitLabel || roleLabel(data.role)}</span></div>
         </div>
+        <BuildingSwitcher nav={nav} space="resident" />
         <nav>
           <NavItem icon={<LayoutDashboard />} label="Vue d'ensemble" active={section === 'overview'} onClick={() => setSection('overview')} />
           <NavItem icon={<Wrench />} label="Mes demandes" badge={openCount} active={section === 'tickets'} onClick={() => setSection('tickets')} />
           <NavItem icon={<FileText />} label="Documents" active={section === 'documents'} onClick={() => setSection('documents')} />
           <NavItem icon={<WalletCards />} label="Finances" active={section === 'finance'} onClick={() => setSection('finance')} />
           <NavItem icon={<CalendarDays />} label="Agenda" active={section === 'agenda'} onClick={() => setSection('agenda')} />
+          {canSeeJournal && <NavItem icon={<Activity />} label="Journal" active={section === 'journal'} onClick={() => setSection('journal')} />}
         </nav>
-        <div className="side-bottom">
-          <button onClick={onLogout}><LogOut /> Se déconnecter</button>
-        </div>
+        <SideFooter
+          onLogout={onLogout}
+          onAccount={() => setAccount(true)}
+          switchLabel="Espace syndic"
+          onSwitch={isManager ? () => nav.goSpace('syndic') : null}
+        />
       </aside>
       <section className="app-content">
-        <MobileHeader title="CoproLink" onExit={onLogout} />
+        <MobileHeader title={data.building.name} onExit={onLogout} onAccount={() => setAccount(true)} />
         <div className="content-wrap">
           {section === 'overview' && <ResidentOverview data={data} session={session} setSection={setSection} setReport={setReport} />}
           {section === 'tickets' && <ResidentTickets tickets={data.myTickets} onReport={() => setReport(true)} />}
-          {section === 'documents' && <DocumentsSection docs={data.documents} setToast={setToast} />}
+          {section === 'documents' && <DocumentsSection docs={data.documents} hrefFor={d => actions.documentUrl(d.id)} />}
           {section === 'finance' && <ResidentFinance data={data} />}
           {section === 'agenda' && <AgendaSection events={data.events} />}
+          {section === 'journal' && (
+            <>
+              <div className="content-heading"><div><span className="overline">Journal</span><h1>La mémoire de l'immeuble.</h1><p>Les 25 dernières actions enregistrées.</p></div></div>
+              <section className="card"><ActivityFeed activity={data.activity} /></section>
+            </>
+          )}
+          <LegalLinks className="legal-links mobile-only" />
         </div>
         <MobileNav section={section} setSection={setSection} />
       </section>
       {report && <ReportModal onClose={() => setReport(false)} onSubmit={onReport} setToast={setToast} allowPrivate />}
+      {account && <AccountModal session={session} onClose={() => setAccount(false)} setToast={setToast} onUpdated={actions.refresh} />}
     </main>
   )
 }
 
-function MobileHeader({ title, onExit }) {
+function MobileHeader({ title, onExit, onAccount }) {
   return (
     <header className="mobile-header">
       <Logo compact /><strong>{title}</strong>
+      {onAccount && <button className="icon-btn" onClick={onAccount} aria-label="Mon compte"><UserRound /></button>}
       <button className="icon-btn" onClick={onExit} aria-label="Se déconnecter"><LogOut /></button>
     </header>
   )
@@ -362,7 +478,7 @@ function MobileNav({ section, setSection }) {
 
 function ResidentOverview({ data, session, setSection, setReport }) {
   const open = data.buildingTickets.filter(t => t.status !== 'resolved')
-  const nextEvent = data.events[0]
+  const nextEvent = data.events.find(e => isUpcoming(e.eventDate))
   const firstName = (session.user.fullName || session.user.email).split(' ')[0]
 
   return (
@@ -490,27 +606,29 @@ function ResidentTicket({ t }) {
         ))}
       </div>
       <div className="ticket-next"><Clock3 /><span>{t.nextStep}</span></div>
+      {t.timeline?.some(step => step.note) && (
+        <details className="ticket-history">
+          <summary>Historique détaillé</summary>
+          <MiniTimeline timeline={t.timeline} />
+        </details>
+      )}
     </article>
   )
 }
 
-function DocumentsSection({ docs, setToast }) {
+function DocumentsSection({ docs, hrefFor }) {
   return (
     <>
       <div className="content-heading">
         <div>
           <span className="overline">Documents</span><h1>Tout retrouver au même endroit.</h1>
-          <p>Documents de l'ACP et documents réservés à votre espace.</p>
+          <p>Documents de l'ACP et documents réservés aux copropriétaires.</p>
         </div>
-      </div>
-      <div className="notice-inline">
-        <Info size={16} />
-        <span>Les fichiers ne sont pas encore stockés sur la plateforme : seules leurs fiches sont référencées.</span>
       </div>
       <div className="document-list">
         {docs.length === 0
-          ? <EmptyState icon={<FileText />} title="Aucun document" text="Le syndic n'a référencé aucun document." />
-          : docs.map(d => <DocumentTile key={d.id} d={d} onOpen={() => setToast('Le stockage des documents n\'est pas encore activé')} />)}
+          ? <EmptyState icon={<FileText />} title="Aucun document" text="Le syndic n'a publié aucun document." />
+          : docs.map(d => <DocumentTile key={d.id} d={d} href={hrefFor(d)} />)}
       </div>
     </>
   )
@@ -536,7 +654,8 @@ function ResidentFinance({ data }) {
             ? <div className="paid-badge open"><Clock3 /> Solde ouvert</div>
             : <div className="paid-badge"><CircleCheckBig /> À jour</div>}
           <h2>{money(data.member?.quarterlyCall)}</h2>
-          <p>Prochain appel enregistré pour {data.member?.unitLabel || 'votre lot'}</p>
+          <p>Prochain appel enregistré pour {data.member?.unitLabel || 'votre lot'}{data.member?.shareLabel ? ` · quotité ${data.member.shareLabel}` : ''}</p>
+          {balance > 0 && <p className="muted-p">Solde ouvert : <strong>{money(balance)}</strong></p>}
         </section>
         <section className="card">
           <span className="overline">Fonds de réserve ACP</span>
@@ -560,13 +679,7 @@ function AgendaSection({ events }) {
   return (
     <>
       <div className="content-heading"><div><span className="overline">Agenda</span><h1>Les dates qui comptent.</h1></div></div>
-      <section className="card">
-        <div className="agenda-list">
-          {events.length === 0
-            ? <EmptyState icon={<CalendarDays />} title="Aucune date" text="L'agenda est vide pour le moment." />
-            : events.map(e => <AgendaRow key={e.id} e={e} />)}
-        </div>
-      </section>
+      <section className="card"><AgendaList events={events} /></section>
     </>
   )
 }
@@ -575,11 +688,25 @@ function AgendaSection({ events }) {
  * Espace syndic.
  * ------------------------------------------------------------------ */
 
-export function SyndicView({ data, session, actions, onLogout, setToast }) {
+const SYNDIC_SECTIONS = [
+  ['dashboard', 'Pilotage', LayoutDashboard],
+  ['tickets', 'Demandes', TicketCheck],
+  ['comms', 'Communications', MessageSquareText],
+  ['agenda', 'Agenda', CalendarDays],
+  ['docs', 'Documents', FileText],
+  ['terminals', 'Écrans', Gauge],
+  ['members', 'Accès', Users],
+  ['building', 'Immeuble', Settings],
+]
+
+const confirmAction = text => window.confirm(text)
+
+export function SyndicView({ data, session, actions, nav, onLogout, setToast }) {
   const [section, setSection] = useState('dashboard')
   const [selected, setSelected] = useState(null)
   const [compose, setCompose] = useState(false)
   const [eventOpen, setEventOpen] = useState(false)
+  const [account, setAccount] = useState(false)
 
   const tickets = data.buildingTickets
   const open = tickets.filter(t => t.status !== 'resolved')
@@ -590,14 +717,26 @@ export function SyndicView({ data, session, actions, onLogout, setToast }) {
     resolved: tickets.filter(t => t.status === 'resolved').length,
   }
 
-  const changeStatus = async (ticket, status) => {
+  const changeStatus = async (ticket, status, note = '') => {
     try {
-      const updated = await actions.updateTicketStatus(ticket.reference, status)
+      const updated = await actions.updateTicket(ticket.reference, status, note)
       setSelected(updated)
-      setToast('Statut mis à jour pour tous les utilisateurs')
+      setToast(status === ticket.status ? 'Note ajoutée à l\'historique' : 'Statut mis à jour pour tous les utilisateurs')
+      return true
     } catch (error) {
       setToast(error.message)
+      return false
     }
+  }
+
+  const removeAnnouncement = async a => {
+    if (!confirmAction(`Retirer la communication « ${a.title} » de l'app et de l'écran ?`)) return
+    try { await actions.deleteAnnouncement(a.id); setToast('Communication retirée') } catch (error) { setToast(error.message) }
+  }
+
+  const removeEvent = async e => {
+    if (!confirmAction(`Supprimer « ${e.title} » de l'agenda ?`)) return
+    try { await actions.deleteEvent(e.id); setToast('Date supprimée') } catch (error) { setToast(error.message) }
   }
 
   const current = selected ? tickets.find(t => t.reference === selected.reference) ?? selected : null
@@ -610,23 +749,35 @@ export function SyndicView({ data, session, actions, onLogout, setToast }) {
           <Building2 />
           <div><strong>{data.building.name}</strong><span>{data.building.lots} lots</span></div>
         </div>
+        <BuildingSwitcher nav={nav} space="syndic" />
         <nav>
-          <NavItem icon={<LayoutDashboard />} label="Pilotage" active={section === 'dashboard'} onClick={() => setSection('dashboard')} />
-          <NavItem icon={<TicketCheck />} label="Demandes" badge={open.length} active={section === 'tickets'} onClick={() => setSection('tickets')} />
-          <NavItem icon={<MessageSquareText />} label="Communications" active={section === 'comms'} onClick={() => setSection('comms')} />
-          <NavItem icon={<CalendarDays />} label="Agenda" active={section === 'agenda'} onClick={() => setSection('agenda')} />
-          <NavItem icon={<FileText />} label="Documents" active={section === 'docs'} onClick={() => setSection('docs')} />
-          <NavItem icon={<Gauge />} label="Écrans" active={section === 'terminals'} onClick={() => setSection('terminals')} />
-          <NavItem icon={<Users />} label="Accès" active={section === 'members'} onClick={() => setSection('members')} />
+          {SYNDIC_SECTIONS.map(([key, label, Icon]) => (
+            <NavItem
+              key={key} icon={<Icon />} label={label} active={section === key} onClick={() => setSection(key)}
+              badge={key === 'tickets' ? open.length : 0}
+            />
+          ))}
         </nav>
         <div className="automation-note">
           <Sparkles />
           <div><strong>{roleLabel(data.role)}</strong><span>{session.user.email}</span></div>
         </div>
-        <div className="side-bottom"><button onClick={onLogout}><LogOut /> Se déconnecter</button></div>
+        <SideFooter
+          onLogout={onLogout}
+          onAccount={() => setAccount(true)}
+          switchLabel="Vue copropriétaire"
+          onSwitch={() => nav.goSpace('resident')}
+        />
       </aside>
       <section className="app-content">
-        <MobileHeader title="Espace syndic" onExit={onLogout} />
+        <MobileHeader title="Espace syndic" onExit={onLogout} onAccount={() => setAccount(true)} />
+        <nav className="syndic-mobile-nav" aria-label="Sections">
+          {SYNDIC_SECTIONS.map(([key, label, Icon]) => (
+            <button key={key} className={section === key ? 'active' : ''} onClick={() => setSection(key)} aria-current={section === key ? 'page' : undefined}>
+              <Icon /><span>{label}</span>
+            </button>
+          ))}
+        </nav>
         <div className="content-wrap syndic-wrap">
           {section === 'dashboard' && (
             <SyndicDashboard
@@ -635,14 +786,21 @@ export function SyndicView({ data, session, actions, onLogout, setToast }) {
             />
           )}
           {section === 'tickets' && <SyndicTickets tickets={tickets} setSelected={setSelected} />}
-          {section === 'comms' && <SyndicComms data={data} setCompose={setCompose} />}
-          {section === 'agenda' && <SyndicAgenda events={data.events} onAdd={() => setEventOpen(true)} />}
-          {section === 'docs' && <DocumentsSection docs={data.documents} setToast={setToast} />}
+          {section === 'comms' && <SyndicComms data={data} setCompose={setCompose} onDelete={removeAnnouncement} />}
+          {section === 'agenda' && <SyndicAgenda events={data.events} onAdd={() => setEventOpen(true)} onDelete={removeEvent} />}
+          {section === 'docs' && <DocumentsAdmin docs={data.documents} actions={actions} setToast={setToast} />}
           {section === 'terminals' && <TerminalsPanel actions={actions} setToast={setToast} />}
           {section === 'members' && <MembersPanel actions={actions} setToast={setToast} />}
+          {section === 'building' && <BuildingSettings building={data.building} actions={actions} setToast={setToast} />}
+          <LegalLinks className="legal-links mobile-only" />
         </div>
       </section>
-      {current && <SyndicTicketDrawer ticket={current} onClose={() => setSelected(null)} changeStatus={changeStatus} />}
+      {current && (
+        <SyndicTicketDrawer
+          ticket={current} onClose={() => setSelected(null)} changeStatus={changeStatus}
+          actions={actions} setToast={setToast}
+        />
+      )}
       {compose && (
         <ComposeModal
           onClose={() => setCompose(false)}
@@ -667,6 +825,7 @@ export function SyndicView({ data, session, actions, onLogout, setToast }) {
           }}
         />
       )}
+      {account && <AccountModal session={session} onClose={() => setAccount(false)} setToast={setToast} onUpdated={actions.refresh} />}
     </main>
   )
 }
@@ -712,13 +871,7 @@ function SyndicDashboard({ data, counts, open, setSelected, setSection, setCompo
         </section>
         <section className="card">
           <div className="card-head"><div><span className="overline">Activité</span><h3>Journal de l'immeuble</h3></div><Activity /></div>
-          <div className="activity-feed">
-            {data.activity.length === 0
-              ? <p className="muted-p">Aucune activité enregistrée.</p>
-              : data.activity.slice(0, 5).map(a => (
-                <div key={a.id}><span /><p>{a.summary}<small>{a.actorLabel} · {dayAndTime(a.createdAt)}</small></p></div>
-              ))}
-          </div>
+          <ActivityFeed activity={data.activity} limit={6} />
         </section>
         <section className="card">
           <div className="card-head"><div><span className="overline">Diffusion</span><h3>Une saisie, trois canaux</h3></div><Sparkles /></div>
@@ -780,7 +933,7 @@ function SyndicTickets({ tickets, setSelected }) {
   )
 }
 
-function SyndicComms({ data, setCompose }) {
+function SyndicComms({ data, setCompose, onDelete }) {
   return (
     <>
       <div className="content-heading">
@@ -797,9 +950,12 @@ function SyndicComms({ data, setCompose }) {
             <article className="card" key={a.id}>
               <div className="card-head">
                 <div><span className="overline">Publié le {longDate(a.publishedOn)}</span><h3>{a.title}</h3></div>
-                <span className="status status-green">Publié</span>
+                <div className="row-actions">
+                  {a.priority === 'important' && <span className="status status-amber">Important</span>}
+                  <button className="icon-btn sm" onClick={() => onDelete(a)} aria-label={`Retirer ${a.title}`}><Trash2 size={16} /></button>
+                </div>
               </div>
-              <p className="muted-p">{a.body}</p>
+              <p className="muted-p pre-line">{a.body}</p>
               <div className="distribution">
                 <span><Smartphone /> App</span>
                 {a.isPublic && <span><Gauge /> Écran</span>}
@@ -812,7 +968,7 @@ function SyndicComms({ data, setCompose }) {
   )
 }
 
-function SyndicAgenda({ events, onAdd }) {
+function SyndicAgenda({ events, onAdd, onDelete }) {
   return (
     <>
       <div className="content-heading">
@@ -820,17 +976,25 @@ function SyndicAgenda({ events, onAdd }) {
         <button className="primary-btn" onClick={onAdd}><Plus /> Ajouter une date</button>
       </div>
       <section className="card">
-        <div className="agenda-list">
-          {events.length === 0
-            ? <EmptyState icon={<CalendarDays />} title="Aucune date" text="Ajoutez une première date à l'agenda." />
-            : events.map(e => <AgendaRow key={e.id} e={e} />)}
-        </div>
+        <AgendaList events={events} onDelete={onDelete} emptyText="Ajoutez une première date à l'agenda." />
       </section>
     </>
   )
 }
 
-function SyndicTicketDrawer({ ticket, onClose, changeStatus }) {
+function SyndicTicketDrawer({ ticket, onClose, changeStatus, actions, setToast }) {
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const apply = async status => {
+    if (busy) return
+    if (status === ticket.status && !note.trim()) return
+    setBusy(true)
+    const ok = await changeStatus(ticket, status, note.trim())
+    if (ok) setNote('')
+    setBusy(false)
+  }
+
   return (
     <Modal onClose={onClose} className="drawer" backdropClass="modal-backdrop drawer-backdrop" labelledBy="drawer-title">
       <div className="drawer-head">
@@ -839,7 +1003,7 @@ function SyndicTicketDrawer({ ticket, onClose, changeStatus }) {
       </div>
       <div className="drawer-section">
         <span className={'status ' + metaFor(ticket.status).cls}>{metaFor(ticket.status).label}</span>
-        <p>{ticket.description}</p>
+        <p className="pre-line">{ticket.description}</p>
         <div className="info-pairs">
           <span><small>Lieu</small><strong>{ticket.location}</strong></span>
           <span><small>Signalé par</small><strong>{ticket.reporterLabel || '—'}</strong></span>
@@ -849,14 +1013,22 @@ function SyndicTicketDrawer({ ticket, onClose, changeStatus }) {
       </div>
       <div className="drawer-section">
         <span className="overline">Mettre à jour</span>
+        <label className="drawer-note">
+          Note jointe <small>(visible par le signalant et dans l'historique)</small>
+          <textarea rows={2} maxLength={500} value={note} onChange={e => setNote(e.target.value)} placeholder="Ex. Technicien attendu jeudi matin" />
+        </label>
         <div className="status-actions">
           {Object.entries(statusMeta).map(([key, m]) => (
-            <button key={key} className={ticket.status === key ? 'selected' : ''} onClick={() => changeStatus(ticket, key)}>
+            <button key={key} disabled={busy} className={ticket.status === key ? 'selected' : ''} onClick={() => apply(key)}>
               <span className={'status-dot ' + m.cls} />{m.label}{ticket.status === key && <Check />}
             </button>
           ))}
         </div>
+        {note.trim() && (
+          <button className="secondary-btn" disabled={busy} onClick={() => apply(ticket.status)}>Ajouter la note sans changer le statut</button>
+        )}
       </div>
+      <ContractorLinks ticket={ticket} actions={actions} setToast={setToast} />
       <div className="drawer-section">
         <span className="overline">Historique</span>
         <MiniTimeline timeline={ticket.timeline} />
@@ -865,6 +1037,285 @@ function SyndicTicketDrawer({ ticket, onClose, changeStatus }) {
         <p><Info /> Chaque changement de statut est horodaté et conservé dans le journal de l'immeuble.</p>
       </div>
     </Modal>
+  )
+}
+
+/** Liens d'intervention remis aux prestataires pour ce ticket. */
+function ContractorLinks({ ticket, actions, setToast }) {
+  const [links, setLinks] = useState(null)
+  const [name, setName] = useState('')
+  const [days, setDays] = useState('14')
+  const [issued, setIssued] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const reload = async () => {
+    try { setLinks((await actions.listContractorLinks(ticket.reference)).links) } catch (error) { setToast(error.message); setLinks([]) }
+  }
+  useEffect(() => { setIssued(null); reload() }, [ticket.reference])
+
+  const create = async e => {
+    e.preventDefault()
+    if (!name.trim() || busy) return
+    setBusy(true)
+    try {
+      const created = await actions.createContractorLink(ticket.reference, { contractorName: name.trim(), expiresInDays: Number(days) })
+      setIssued({ ...created, url: `${location.origin}/#/intervention?token=${created.token}` })
+      setName('')
+      reload()
+    } catch (error) { setToast(error.message) } finally { setBusy(false) }
+  }
+
+  const revoke = async link => {
+    if (!confirmAction(`Révoquer le lien de ${link.contractorName} ?`)) return
+    try { await actions.revokeContractorLink(link.id); setToast('Lien révoqué'); reload() } catch (error) { setToast(error.message) }
+  }
+
+  const copy = async text => {
+    try { await navigator.clipboard.writeText(text); setToast('Lien copié') } catch { setToast('Copie impossible : sélectionnez le lien manuellement') }
+  }
+
+  return (
+    <div className="drawer-section">
+      <span className="overline">Prestataire</span>
+      <p className="muted-p small">
+        Un lien sécurisé permet au prestataire, sans compte, de confirmer son passage, d'ajouter une note et de
+        clôturer l'intervention. Il ne voit que cette fiche, jamais le nom du signalant.
+      </p>
+      {ticket.status !== 'resolved' && (
+        <form className="inline-form compact" onSubmit={create}>
+          <label className="grow">Prestataire<input value={name} onChange={e => setName(e.target.value)} placeholder="Ex. Électricité Martin" maxLength={120} required /></label>
+          <label>Validité
+            <select value={days} onChange={e => setDays(e.target.value)}>
+              <option value="7">7 jours</option><option value="14">14 jours</option><option value="30">30 jours</option><option value="90">90 jours</option>
+            </select>
+          </label>
+          <button className="secondary-btn" disabled={busy}><Link2 size={16} /> Créer le lien</button>
+        </form>
+      )}
+      {issued && (
+        <div className="token-card inline">
+          <p className="muted-p small">Transmettez ce lien à <strong>{issued.contractorName}</strong>. Il ne sera plus affiché ensuite.</p>
+          <code className="token-value">{issued.url}</code>
+          <div className="modal-actions">
+            <button className="secondary-btn" onClick={() => copy(issued.url)}><Copy size={16} /> Copier</button>
+            <a className="secondary-btn" href={`mailto:?subject=${encodeURIComponent(`Intervention ${ticket.reference} – ${ticket.title}`)}&body=${encodeURIComponent(`Bonjour,\n\nVoici le lien pour suivre et mettre à jour l'intervention ${ticket.reference} (${ticket.location}) :\n${issued.url}\n\nMerci.`)}`}><Mail size={16} /> E-mail</a>
+          </div>
+        </div>
+      )}
+      {links && links.length > 0 && (
+        <div className="terminal-list">
+          {links.map(l => (
+            <div className={'terminal-row' + (l.active ? '' : ' revoked')} key={l.id}>
+              <div>
+                <strong>{l.contractorName}</strong>
+                <small>
+                  {l.revokedAt ? 'Révoqué' : l.active ? `Valable jusqu'au ${longDate(l.expiresAt)}` : 'Expiré'}
+                  {l.lastUsedAt ? ` · ouvert le ${dayAndTime(l.lastUsedAt)}` : ' · jamais ouvert'}
+                </small>
+              </div>
+              {l.active && <button className="danger-btn" onClick={() => revoke(l)}><Trash2 size={16} /> Révoquer</button>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ *
+ * Documents et fiche immeuble (syndic).
+ * ------------------------------------------------------------------ */
+
+function DocumentsAdmin({ docs, actions, setToast }) {
+  const [file, setFile] = useState(null)
+  const [name, setName] = useState('')
+  const [access, setAccess] = useState('private')
+  const [busy, setBusy] = useState(false)
+  const fileInput = useRef(null)
+  const replaceInput = useRef(null)
+  const [replacing, setReplacing] = useState(null)
+
+  const MAX = 5 * 1024 * 1024
+  const ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx,.txt'
+
+  const guard = f => {
+    if (!f) return false
+    if (f.size > MAX) { setToast('Fichier trop volumineux (5 Mo maximum)'); return false }
+    return true
+  }
+
+  const upload = async e => {
+    e.preventDefault()
+    if (!guard(file) || busy) return
+    setBusy(true)
+    try {
+      await actions.uploadDocument({ file, name: name.trim(), access })
+      setFile(null); setName(''); if (fileInput.current) fileInput.current.value = ''
+      setToast('Document publié')
+    } catch (error) { setToast(error.message) } finally { setBusy(false) }
+  }
+
+  const replace = async f => {
+    const target = replacing
+    setReplacing(null)
+    if (!target || !guard(f)) return
+    try { await actions.replaceDocumentFile(target.id, f); setToast('Nouvelle version déposée') } catch (error) { setToast(error.message) }
+  }
+
+  const rename = async d => {
+    const next = window.prompt('Nouveau nom du document', d.name)
+    if (!next || !next.trim() || next.trim() === d.name) return
+    try { await actions.updateDocument(d.id, { name: next.trim() }); setToast('Document renommé') } catch (error) { setToast(error.message) }
+  }
+
+  return (
+    <>
+      <div className="content-heading">
+        <div>
+          <span className="overline">Documents</span><h1>Publier sans pièces jointes dispersées.</h1>
+          <p>Un document public s'affiche aussi sur l'écran des communs ; un document privé est réservé aux copropriétaires connectés.</p>
+        </div>
+      </div>
+
+      <section className="card">
+        <div className="card-head"><div><span className="overline">Nouveau</span><h3>Déposer un document</h3></div></div>
+        <form className="inline-form" onSubmit={upload}>
+          <label className="grow">
+            Fichier <small>(PDF, image, Word, Excel – 5 Mo max.)</small>
+            <input
+              ref={fileInput} type="file" accept={ACCEPT} required
+              onChange={e => { const f = e.target.files?.[0] ?? null; setFile(f); if (f && !name) setName(f.name.replace(/\.[^.]+$/, '')) }}
+            />
+          </label>
+          <label className="grow">Nom affiché<input value={name} onChange={e => setName(e.target.value)} placeholder="PV Assemblée générale 2026" maxLength={120} /></label>
+          <label>
+            Visibilité
+            <select value={access} onChange={e => setAccess(e.target.value)}>
+              <option value="private">Copropriétaires uniquement</option>
+              <option value="public">Public (écran des communs)</option>
+            </select>
+          </label>
+          <button className="primary-btn" disabled={busy || !file}><Upload /> {busy ? 'Envoi…' : 'Publier'}</button>
+        </form>
+      </section>
+
+      <input ref={replaceInput} type="file" accept={ACCEPT} hidden onChange={e => { replace(e.target.files?.[0]); e.target.value = '' }} />
+
+      <section className="card table-card">
+        <div className="card-head"><div><span className="overline">Bibliothèque</span><h3>Documents de l'immeuble</h3></div></div>
+        {docs.length === 0
+          ? <EmptyState icon={<FileText />} title="Aucun document" text="Déposez un premier document." />
+          : (
+            <div className="terminal-list">
+              {docs.map(d => (
+                <div className="terminal-row doc-row" key={d.id}>
+                  <div>
+                    <strong>{d.name}</strong>
+                    <small>
+                      {d.available ? `${d.fileType} · ${fileSize(d.sizeBytes)} · ${longDate(d.updatedOn)}` : 'Fichier à déposer'}
+                    </small>
+                  </div>
+                  <select
+                    value={d.access}
+                    aria-label={`Visibilité de ${d.name}`}
+                    onChange={async e => {
+                      try { await actions.updateDocument(d.id, { access: e.target.value }); setToast('Visibilité mise à jour') } catch (error) { setToast(error.message) }
+                    }}
+                  >
+                    <option value="private">Privé</option>
+                    <option value="public">Public</option>
+                  </select>
+                  <div className="row-actions">
+                    {d.available && (
+                      <a className="icon-btn sm" href={actions.documentUrl(d.id)} target="_blank" rel="noopener" aria-label={`Ouvrir ${d.name}`}><ExternalLink size={16} /></a>
+                    )}
+                    <button className="icon-btn sm" onClick={() => rename(d)} aria-label={`Renommer ${d.name}`}><Pencil size={16} /></button>
+                    <button className="icon-btn sm" onClick={() => { setReplacing(d); replaceInput.current?.click() }} aria-label={`Remplacer le fichier de ${d.name}`}><Upload size={16} /></button>
+                    <button
+                      className="icon-btn sm danger"
+                      aria-label={`Supprimer ${d.name}`}
+                      onClick={async () => {
+                        if (!confirmAction(`Supprimer définitivement « ${d.name} » ?`)) return
+                        try { await actions.deleteDocument(d.id); setToast('Document supprimé') } catch (error) { setToast(error.message) }
+                      }}
+                    ><Trash2 size={16} /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+      </section>
+    </>
+  )
+}
+
+function BuildingSettings({ building, actions, setToast }) {
+  const [form, setForm] = useState(() => ({
+    name: building.name,
+    address: building.address,
+    lots: String(building.lots ?? ''),
+    managerName: building.managerName,
+    emergencyPhone: building.emergencyPhone,
+    reserveFund: String(building.reserveFund ?? 0),
+    yearlyBudget: String(building.yearlyBudget ?? 0),
+    yearlySpent: String(building.yearlySpent ?? 0),
+    healthScore: String(building.healthScore ?? 0),
+  }))
+  const [busy, setBusy] = useState(false)
+  const set = key => e => setForm(f => ({ ...f, [key]: e.target.value }))
+
+  const submit = async e => {
+    e.preventDefault()
+    if (busy) return
+    setBusy(true)
+    try {
+      await actions.updateBuilding({
+        ...form,
+        lots: Number(form.lots) || 0,
+        healthScore: Math.max(0, Math.min(100, Number(form.healthScore) || 0)),
+      })
+      setToast('Fiche de l\'immeuble enregistrée')
+    } catch (error) { setToast(error.message) } finally { setBusy(false) }
+  }
+
+  return (
+    <>
+      <div className="content-heading">
+        <div>
+          <span className="overline">Immeuble</span><h1>La fiche de la copropriété.</h1>
+          <p>Ces informations alimentent l'espace copropriétaire, l'écran des communs et les liens prestataires.</p>
+        </div>
+      </div>
+      <form className="settings-grid" onSubmit={submit}>
+        <section className="card">
+          <div className="card-head"><div><span className="overline">Identité</span><h3>Coordonnées</h3></div></div>
+          <div className="stack-form">
+            <label>Nom de l'immeuble<input value={form.name} onChange={set('name')} required maxLength={120} /></label>
+            <label>Adresse<input value={form.address} onChange={set('address')} maxLength={200} /></label>
+            <div className="field-row">
+              <label>Nombre de lots<input type="number" min="0" max="5000" value={form.lots} onChange={set('lots')} /></label>
+              <label>Téléphone d'urgence<input value={form.emergencyPhone} onChange={set('emergencyPhone')} maxLength={40} placeholder="+32 …" /></label>
+            </div>
+            <label>Syndic / gestionnaire<input value={form.managerName} onChange={set('managerName')} maxLength={120} /></label>
+          </div>
+        </section>
+        <section className="card">
+          <div className="card-head"><div><span className="overline">Finances ACP</span><h3>Chiffres affichés aux copropriétaires</h3></div></div>
+          <div className="stack-form">
+            <div className="field-row">
+              <label>Budget annuel (€)<input type="number" step="0.01" min="0" value={form.yearlyBudget} onChange={set('yearlyBudget')} /></label>
+              <label>Dépensé à ce jour (€)<input type="number" step="0.01" min="0" value={form.yearlySpent} onChange={set('yearlySpent')} /></label>
+            </div>
+            <label>Fonds de réserve (€)<input type="number" step="0.01" min="0" value={form.reserveFund} onChange={set('reserveFund')} /></label>
+            <label>Indice bâtiment <small>(0 à 100, 0 = masqué)</small><input type="number" min="0" max="100" value={form.healthScore} onChange={set('healthScore')} /></label>
+            <p className="muted-p small">La situation de chaque lot (appel de fonds, solde) se règle dans l'onglet <strong>Accès</strong>.</p>
+          </div>
+        </section>
+        <div className="settings-actions">
+          <button className="primary-btn" disabled={busy}><Check /> {busy ? 'Enregistrement…' : 'Enregistrer'}</button>
+        </div>
+      </form>
+    </>
   )
 }
 
@@ -990,6 +1441,7 @@ function TerminalsPanel({ actions, setToast }) {
                         <button
                           className="danger-btn"
                           onClick={async () => {
+                            if (!confirmAction(`Révoquer le jeton de « ${t.label} » ? La tablette sera déconnectée immédiatement.`)) return
                             try {
                               await actions.revokeTerminal(t.id)
                               setToast('Jeton révoqué')
@@ -1018,6 +1470,7 @@ function MembersPanel({ actions, setToast }) {
   const [role, setRole] = useState('resident')
   const [unitLabel, setUnitLabel] = useState('')
   const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState(null)
 
   const reload = async () => {
     setState(s => ({ ...s, loading: true }))
@@ -1078,7 +1531,7 @@ function MembersPanel({ actions, setToast }) {
                reçoit une invitation pour choisir son mot de passe. Rien à faire ailleurs.`
             : `L'envoi automatique d'invitations est momentanément indisponible. Les personnes ajoutées
                ici sont enregistrées comme copropriétaires en attente : leur accès s'active dès leur
-               première connexion avec cette adresse, via « Créer un compte » sur l'écran de connexion.`}
+               première connexion avec cette adresse ; relancez l'invitation depuis la liste d'attente.`}
         </span>
       </div>
 
@@ -1168,6 +1621,7 @@ function MembersPanel({ actions, setToast }) {
                       <strong>{m.fullName || m.email}</strong>
                       <small>
                         {m.email}{m.unitLabel ? ` · ${m.unitLabel}` : ''}
+                        {Number(m.balance) > 0 ? ` · solde ${money(m.balance)}` : ''}
                         {m.activated === false ? ' · invitation non encore acceptée' : ''}
                       </small>
                     </div>
@@ -1198,9 +1652,11 @@ function MembersPanel({ actions, setToast }) {
                         <option key={r} value={r}>{roleLabel(r)}</option>
                       ))}
                     </select>
+                    <button className="ghost-btn" onClick={() => setEditing(m)}><Pencil size={16} /> Lot & finances</button>
                     <button
                       className="danger-btn"
                       onClick={async () => {
+                        if (!confirmAction(`Retirer l'accès de ${m.fullName || m.email} à cet immeuble ?`)) return
                         try {
                           await actions.removeMember(m.id)
                           setToast('Accès retiré')
@@ -1214,7 +1670,61 @@ function MembersPanel({ actions, setToast }) {
             )
         )}
       </section>
+      {editing && (
+        <MemberModal
+          member={editing}
+          onClose={() => setEditing(null)}
+          onSave={async payload => {
+            try {
+              await actions.updateMember(editing.id, payload)
+              setEditing(null)
+              setToast('Fiche du copropriétaire enregistrée')
+              reload()
+            } catch (error) { setToast(error.message) }
+          }}
+        />
+      )}
     </>
+  )
+}
+
+function MemberModal({ member, onClose, onSave }) {
+  const [unitLabel, setUnitLabel] = useState(member.unitLabel || '')
+  const [shareLabel, setShareLabel] = useState(member.shareLabel || '')
+  const [quarterlyCall, setQuarterlyCall] = useState(String(member.quarterlyCall ?? 0))
+  const [balance, setBalance] = useState(String(member.balance ?? 0))
+  const [busy, setBusy] = useState(false)
+
+  return (
+    <Modal onClose={onClose} className="modal-card compose" labelledBy="member-title">
+      <form
+        onSubmit={async e => {
+          e.preventDefault()
+          if (busy) return
+          setBusy(true)
+          await onSave({ unitLabel: unitLabel.trim(), shareLabel: shareLabel.trim(), quarterlyCall, balance })
+          setBusy(false)
+        }}
+      >
+        <div className="modal-head">
+          <div><span className="overline">{member.email}</span><h2 id="member-title">{member.fullName || member.email}</h2></div>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Fermer"><X /></button>
+        </div>
+        <div className="field-row">
+          <label>Lot<input value={unitLabel} onChange={e => setUnitLabel(e.target.value)} maxLength={80} placeholder="Appartement B23" /></label>
+          <label>Quotité<input value={shareLabel} onChange={e => setShareLabel(e.target.value)} maxLength={40} placeholder="125/10000" /></label>
+        </div>
+        <div className="field-row">
+          <label>Prochain appel de fonds (€)<input type="number" step="0.01" value={quarterlyCall} onChange={e => setQuarterlyCall(e.target.value)} /></label>
+          <label>Solde ouvert (€)<input type="number" step="0.01" value={balance} onChange={e => setBalance(e.target.value)} /></label>
+        </div>
+        <p className="muted-p small">Ces montants ne sont visibles que par ce copropriétaire. Un solde à 0 s'affiche « À jour ».</p>
+        <div className="modal-actions">
+          <button type="button" className="secondary-btn" onClick={onClose}>Annuler</button>
+          <button className="primary-btn" disabled={busy}><Check /> {busy ? 'Enregistrement…' : 'Enregistrer'}</button>
+        </div>
+      </form>
+    </Modal>
   )
 }
 
@@ -1339,6 +1849,7 @@ function ComposeModal({ onClose, onPublish }) {
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [isPublic, setIsPublic] = useState(true)
+  const [important, setImportant] = useState(false)
   const [busy, setBusy] = useState(false)
 
   return (
@@ -1348,7 +1859,7 @@ function ComposeModal({ onClose, onPublish }) {
           e.preventDefault()
           if (!title.trim() || !body.trim() || busy) return
           setBusy(true)
-          await onPublish({ title: title.trim(), body: body.trim(), isPublic })
+          await onPublish({ title: title.trim(), body: body.trim(), isPublic, priority: important ? 'important' : 'normal' })
           setBusy(false)
         }}
       >
@@ -1361,6 +1872,10 @@ function ComposeModal({ onClose, onPublish }) {
         <label className="checkbox">
           <input type="checkbox" checked={isPublic} onChange={e => setIsPublic(e.target.checked)} />
           Diffuser aussi sur l'écran des communs
+        </label>
+        <label className="checkbox">
+          <input type="checkbox" checked={important} onChange={e => setImportant(e.target.checked)} />
+          Marquer comme importante
         </label>
         <div className="publish-preview">
           <Check />
