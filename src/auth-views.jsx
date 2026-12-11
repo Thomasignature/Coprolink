@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { acceptInvite, login, requestPasswordRecovery, signup, updateUser } from '@netlify/identity'
 import { Building2, Check, Gauge, Info, LogOut, Mail, ShieldCheck } from 'lucide-react'
 import { Logo } from './views.jsx'
+import { LegalLinks } from './legal.jsx'
 
 const messageFor = error => {
   const text = String(error?.message || '')
@@ -30,7 +31,10 @@ function AuthFrame({ children }) {
           <li><Check /> Historique des interventions horodaté</li>
         </ul>
       </section>
-      <section className="auth-panel">{children}</section>
+      <section className="auth-panel">
+        {children}
+        <LegalLinks />
+      </section>
     </main>
   )
 }
@@ -121,7 +125,7 @@ export function LoginView({ mode: initialMode = 'login', inviteToken = null, onA
         <span className="overline">CoproLink</span>
         <h2>{titles[mode]}</h2>
 
-        {mode === 'login' && <p className="muted-p">Accédez à votre espace copropriétaire ou syndic.</p>}
+        {mode === 'login' && <p className="muted-p">Accédez à votre espace copropriétaire ou syndic. L'accès se fait sur invitation de votre syndic.</p>}
         {mode === 'signup' && <p className="muted-p">Votre accès à un immeuble sera ensuite accordé par le syndic.</p>}
         {mode === 'forgot' && <p className="muted-p">Nous vous enverrons un lien de réinitialisation.</p>}
         {mode === 'invite' && <p className="muted-p">Choisissez un mot de passe pour activer le compte qui vient de vous être ouvert.</p>}
@@ -165,7 +169,6 @@ export function LoginView({ mode: initialMode = 'login', inviteToken = null, onA
         <div className="auth-links">
           {mode === 'login' && (
             <>
-              <button type="button" onClick={() => { setMode('signup'); setError('') }}>Créer un compte</button>
               <button type="button" onClick={() => { setMode('forgot'); setError('') }}>Mot de passe oublié ?</button>
             </>
           )}
@@ -191,7 +194,7 @@ export function SetupView({ onCreated, onLogout, email }) {
   const [managerName, setManagerName] = useState('')
   const [emergencyPhone, setEmergencyPhone] = useState('')
   const [setupToken, setSetupToken] = useState('')
-  const [withSampleData, setWithSampleData] = useState(true)
+  const [withSampleData, setWithSampleData] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -241,7 +244,7 @@ export function SetupView({ onCreated, onLogout, email }) {
         </label>
         <label className="checkbox">
           <input type="checkbox" checked={withSampleData} onChange={e => setWithSampleData(e.target.checked)} />
-          Préremplir avec quelques exemples pour découvrir l'interface
+          Ajouter un message de bienvenue et deux dates d'exemple (modifiables ensuite)
         </label>
 
         <button className="primary-btn full-btn" disabled={busy}>

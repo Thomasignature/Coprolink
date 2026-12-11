@@ -151,8 +151,9 @@ export const events = pgTable("events", {
 }, (t) => [index("events_building_date_idx").on(t.buildingId, t.eventDate)]);
 
 /**
- * Métadonnées documentaires. Le contenu binaire n'est pas encore stocké :
- * `storageKey` est réservé pour le passage à Netlify Blobs avec URLs signées.
+ * Métadonnées documentaires. Le contenu binaire vit dans Netlify Blobs sous la
+ * clé `storageKey` ; il n'est servi que par `/api/documents/:id/file`, qui
+ * revérifie les droits du porteur à chaque téléchargement.
  */
 export const documents = pgTable("documents", {
   id: serial().primaryKey(),
@@ -162,6 +163,9 @@ export const documents = pgTable("documents", {
   /** "public" = affichable dans les communs. "private" = copropriétaires connectés. */
   access: text().notNull().default("private"),
   storageKey: text("storage_key"),
+  contentType: text("content_type").notNull().default(""),
+  sizeBytes: integer("size_bytes").notNull().default(0),
+  uploadedByUserId: text("uploaded_by_user_id").references(() => users.id, { onDelete: "set null" }),
   updatedOn: date("updated_on").notNull().defaultNow(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (t) => [index("documents_building_access_idx").on(t.buildingId, t.access)]);
@@ -204,3 +208,25 @@ export const auditLog = pgTable("audit_log", {
   summary: text().notNull().default(""),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (t) => [index("audit_log_building_idx").on(t.buildingId, t.createdAt)]);
+
+/**
+ * Liens sécurisés remis à un prestataire pour une intervention précise.
+ *
+ * Le lien ne donne accès qu'à UN ticket : sa fiche technique (catégorie, lieu,
+ * description) et quatre gestes — confirmer un passage, démarrer, ajouter une
+ * note, clôturer. Aucun nom d'occupant, aucune autre donnée de l'immeuble.
+ * Comme pour les terminaux, seul le SHA-256 du jeton est stocké.
+ */
+export const contractorLinks = pgTable("contractor_links", {
+  id: serial().primaryKey(),
+  buildingId: integer("building_id").notNull().references(() => buildings.id, { onDelete: "cascade" }),
+  ticketId: integer("ticket_id").notNull().references(() => tickets.id, { onDelete: "cascade" }),
+  contractorName: text("contractor_name").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  tokenHint: text("token_hint").notNull().default(""),
+  expiresAt: timestamp("expires_at").notNull(),
+  revokedAt: timestamp("revoked_at"),
+  lastUsedAt: timestamp("last_used_at"),
+  createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [index("contractor_links_ticket_idx").on(t.ticketId)]);

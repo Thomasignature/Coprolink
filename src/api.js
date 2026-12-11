@@ -30,7 +30,7 @@ export class ApiError extends Error {
  * `terminal: true` ajoute l'en-tête de jeton de terminal. Les appels des espaces
  * authentifiés s'appuient sur le cookie `nf_jwt` posé par Netlify Identity.
  */
-async function request(path, { method = 'GET', body, terminal = false, extraHeaders } = {}) {
+async function request(path, { method = 'GET', body, form, terminal = false, extraHeaders } = {}) {
   const headers = { ...extraHeaders }
   if (body !== undefined) headers['content-type'] = 'application/json'
 
@@ -44,17 +44,50 @@ async function request(path, { method = 'GET', body, terminal = false, extraHead
     method,
     headers,
     credentials: 'same-origin',
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
   })
 
   if (response.status === 204) return null
 
   const payload = await response.json().catch(() => null)
   if (!response.ok) {
-    throw new ApiError(response.status, payload?.error || `Erreur ${response.status}`)
+    throw new ApiError(response.status, payload?.error || messageForStatus(response.status))
   }
   return payload
 }
+
+const messageForStatus = status => {
+  if (status === 413) return 'Fichier ou requête trop volumineux.'
+  if (status === 429) return 'Trop de demandes. Réessayez dans quelques minutes.'
+  if (status >= 500) return 'Le service est momentanément indisponible. Réessayez dans un instant.'
+  return `Erreur ${status}`
+}
+
+/** Construit un FormData de dépôt de document. */
+const documentForm = ({ file, name, access }) => {
+  const form = new FormData()
+  form.append('file', file)
+  if (name !== undefined) form.append('name', name)
+  if (access !== undefined) form.append('access', access)
+  return form
+}
+
+/**
+ * Récupère un fichier protégé par un en-tête (terminal) sous forme d'URL locale,
+ * car une simple balise <a> ne peut pas porter d'en-tête.
+ */
+const fetchAsObjectUrl = async (path, headers) => {
+  const response = await fetch(path, { headers, credentials: 'same-origin' })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null)
+    throw new ApiError(response.status, payload?.error || messageForStatus(response.status))
+  }
+  const blob = await response.blob()
+  return { url: URL.createObjectURL(blob), type: blob.type }
+}
+
+const CONTRACTOR_HEADER = 'x-contractor-token'
+
 
 const buildingQuery = slug => (slug ? `?building=${encodeURIComponent(slug)}` : '')
 
@@ -77,8 +110,48 @@ export const api = {
 
   publishAnnouncement: (slug, data) =>
     request(`/api/announcements${buildingQuery(slug)}`, { method: 'POST', body: data }),
+  deleteAnnouncement: (slug, id) =>
+    request(`/api/announcements/${id}${buildingQuery(slug)}`, { method: 'DELETE' }),
   createEvent: (slug, data) =>
     request(`/api/events${buildingQuery(slug)}`, { method: 'POST', body: data }),
+  deleteEvent: (slug, id) =>
+    request(`/api/events/${id}${buildingQuery(slug)}`, { method: 'DELETE' }),
+
+  updateBuilding: (slug, data) =>
+    request(`/api/building${buildingQuery(slug)}`, { method: 'PATCH', body: data }),
+
+  documentUrl: (slug, id, { download = false } = {}) => {
+    const params = new URLSearchParams()
+    if (slug) params.set('building', slug)
+    if (download) params.set('download', '1')
+    const q = params.toString()
+    return `/api/documents/${id}/file${q ? `?${q}` : ''}`
+  },
+  openTerminalDocument: id => {
+    const token = terminalToken.read()
+    return fetchAsObjectUrl(`/api/documents/${id}/file`, token ? { 'x-terminal-token': token } : {})
+  },
+  uploadDocument: (slug, data) =>
+    request(`/api/documents${buildingQuery(slug)}`, { method: 'POST', form: documentForm(data) }),
+  replaceDocumentFile: (slug, id, file) =>
+    request(`/api/documents/${id}/file${buildingQuery(slug)}`, { method: 'PUT', form: documentForm({ file }) }),
+  updateDocument: (slug, id, data) =>
+    request(`/api/documents/${id}${buildingQuery(slug)}`, { method: 'PATCH', body: data }),
+  deleteDocument: (slug, id) =>
+    request(`/api/documents/${id}${buildingQuery(slug)}`, { method: 'DELETE' }),
+
+  listContractorLinks: (slug, reference) =>
+    request(`/api/tickets/${encodeURIComponent(reference)}/contractor-links${buildingQuery(slug)}`),
+  createContractorLink: (slug, reference, data) =>
+    request(`/api/tickets/${encodeURIComponent(reference)}/contractor-links${buildingQuery(slug)}`, { method: 'POST', body: data }),
+  revokeContractorLink: (slug, id) =>
+    request(`/api/contractor-links/${id}${buildingQuery(slug)}`, { method: 'DELETE' }),
+
+  contractorView: token => request('/api/contractor', { extraHeaders: { [CONTRACTOR_HEADER]: token } }),
+  contractorAction: (token, data) =>
+    request('/api/contractor', { method: 'POST', body: data, extraHeaders: { [CONTRACTOR_HEADER]: token } }),
+
+  exportMyDataUrl: '/api/me/export',
 
   listTerminals: slug => request(`/api/terminals${buildingQuery(slug)}`),
   createTerminal: (slug, data) =>

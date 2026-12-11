@@ -3,6 +3,8 @@ import { handleAuthCallback, logout, onAuthChange } from '@netlify/identity'
 import { api, ApiError, terminalToken } from './api.js'
 import { LoginView, NoAccessView, SetupView, TerminalEnrollView } from './auth-views.jsx'
 import { DisplayView, ErrorPanel, ResidentView, Spinner, SyndicView } from './views.jsx'
+import { LegalView } from './legal.jsx'
+import { ContractorView } from './contractor.jsx'
 
 /* ------------------------------------------------------------------ *
  * Routage par hash.
@@ -18,6 +20,40 @@ const readRoute = () => {
 }
 
 const go = path => { location.hash = path }
+
+/** Chemin d'un espace, en conservant l'immeuble sélectionné. */
+export const spacePath = (space, slug) => `/${space}${slug ? `?building=${encodeURIComponent(slug)}` : ''}`
+
+/**
+ * Filet de sécurité : une erreur de rendu inattendue affiche un écran de reprise
+ * au lieu d'une page blanche.
+ */
+export class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+
+  componentDidCatch(error, info) {
+    console.error('Erreur d\'affichage', error, info)
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <ErrorPanel
+        title="Un problème d'affichage est survenu"
+        message="Rechargez la page pour reprendre. Vos données ne sont pas perdues."
+        retryLabel="Recharger"
+        onRetry={() => location.reload()}
+      />
+    )
+  }
+}
 
 const useRoute = () => {
   const [route, setRoute] = useState(readRoute)
@@ -106,6 +142,20 @@ export default function App() {
     go('/')
   }, [])
 
+  // Pages publiques : accessibles sans session, sans attendre la résolution.
+  if (route.path.startsWith('legal')) {
+    return <LegalView page={route.path.split('/')[1] || 'privacy'} />
+  }
+
+  if (route.path === 'intervention') {
+    return (
+      <>
+        <ContractorView token={route.params.get('token')} setToast={setToast} />
+        <Toast message={toast} />
+      </>
+    )
+  }
+
   // La vue des communs est indépendante de toute session utilisateur : elle
   // n'attend donc pas la résolution de la session.
   if (route.path === 'display') {
@@ -155,7 +205,7 @@ export default function App() {
                 const created = await api.setupBuilding(payload)
                 await loadSession()
                 setToast(`${created.buildingName} est prêt`)
-                go(homeFor(created.role))
+                go(spacePath(homeFor(created.role).slice(1), created.buildingSlug))
               }}
             />
           )
@@ -167,7 +217,7 @@ export default function App() {
 
   return (
     <>
-      <MemberRoutes route={route} session={data} onLogout={onLogout} setToast={setToast} />
+      <MemberRoutes route={route} session={data} onLogout={onLogout} setToast={setToast} reloadSession={loadSession} />
       <Toast message={toast} />
     </>
   )
@@ -177,7 +227,7 @@ export default function App() {
  * Espaces authentifiés.
  * ------------------------------------------------------------------ */
 
-function MemberRoutes({ route, session, onLogout, setToast }) {
+function MemberRoutes({ route, session, onLogout, setToast, reloadSession }) {
   const memberships = session.memberships
   const requested = route.params.get('building')
   const membership = useMemo(
@@ -215,8 +265,25 @@ function MemberRoutes({ route, session, onLogout, setToast }) {
       await load()
       return ticket
     },
+    updateTicket: async (reference, status, note) => {
+      const ticket = await api.updateTicketStatus(slug, reference, status, note)
+      await load()
+      return ticket
+    },
     publishAnnouncement: async payload => { await api.publishAnnouncement(slug, payload); await load() },
+    deleteAnnouncement: async id => { await api.deleteAnnouncement(slug, id); await load() },
     createEvent: async payload => { await api.createEvent(slug, payload); await load() },
+    deleteEvent: async id => { await api.deleteEvent(slug, id); await load() },
+    updateBuilding: async payload => { await api.updateBuilding(slug, payload); await load(); await reloadSession() },
+    uploadDocument: async payload => { await api.uploadDocument(slug, payload); await load() },
+    replaceDocumentFile: async (id, file) => { await api.replaceDocumentFile(slug, id, file); await load() },
+    updateDocument: async (id, payload) => { await api.updateDocument(slug, id, payload); await load() },
+    deleteDocument: async id => { await api.deleteDocument(slug, id); await load() },
+    documentUrl: (id, options) => api.documentUrl(slug, id, options),
+    listContractorLinks: reference => api.listContractorLinks(slug, reference),
+    createContractorLink: (reference, payload) => api.createContractorLink(slug, reference, payload),
+    revokeContractorLink: id => api.revokeContractorLink(slug, id),
+    refresh: async () => { await load(); await reloadSession() },
     listTerminals: () => api.listTerminals(slug),
     createTerminal: payload => api.createTerminal(slug, payload),
     setTerminalReporting: (id, canReport) => api.setTerminalReporting(slug, id, canReport),
@@ -228,7 +295,14 @@ function MemberRoutes({ route, session, onLogout, setToast }) {
     cancelPendingInvite: pendingId => api.cancelPendingInvite(slug, pendingId),
     updateMember: (id, payload) => api.updateMember(slug, id, payload),
     removeMember: id => api.removeMember(slug, id),
-  }), [slug, load])
+  }), [slug, load, reloadSession])
+
+  const nav = useMemo(() => ({
+    slug,
+    memberships,
+    switchBuilding: (nextSlug, space) => go(spacePath(space, nextSlug)),
+    goSpace: space => go(spacePath(space, slug)),
+  }), [slug, memberships])
 
   if (workspace.status === 'loading') return <Spinner label="Chargement de l'immeuble…" />
   if (workspace.status === 'error') {
@@ -250,7 +324,7 @@ function MemberRoutes({ route, session, onLogout, setToast }) {
         title="Espace réservé au gestionnaire"
         message="Votre rôle sur cet immeuble ne permet pas d'accéder à l'espace syndic."
         retryLabel="Aller à mon espace"
-        onRetry={() => go('/resident')}
+        onRetry={() => go(spacePath('resident', slug))}
       />
     )
   }
@@ -258,7 +332,7 @@ function MemberRoutes({ route, session, onLogout, setToast }) {
   if (wants === 'syndic') {
     return (
       <SyndicView
-        data={data} session={session} actions={actions}
+        data={data} session={session} actions={actions} nav={nav}
         onLogout={onLogout} setToast={setToast}
       />
     )
@@ -267,7 +341,7 @@ function MemberRoutes({ route, session, onLogout, setToast }) {
   return (
     <ResidentView
       data={data} session={session} setToast={setToast} onLogout={onLogout}
-      onReport={actions.createTicket}
+      onReport={actions.createTicket} actions={actions} nav={nav} isManager={isManager}
     />
   )
 }

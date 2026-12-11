@@ -29,13 +29,15 @@ const ROLE_CAPABILITIES: Record<Role, readonly string[]> = {
   manager: [
     "building:read", "tickets:read:own", "tickets:read:all", "tickets:create", "tickets:update",
     "documents:read:private", "documents:manage", "announcements:manage", "events:manage",
-    "audit:read", "terminals:manage", "members:manage",
+    "audit:read", "terminals:manage", "members:manage", "building:manage", "finance:manage",
+    "contractors:manage",
   ],
   // `platform_admin` ne dépend pas d'un immeuble : il est résolu via Identity.
   platform_admin: [
     "building:read", "tickets:read:own", "tickets:read:all", "tickets:create", "tickets:update",
     "documents:read:private", "documents:manage", "announcements:manage", "events:manage",
-    "audit:read", "terminals:manage", "members:manage", "platform:admin",
+    "audit:read", "terminals:manage", "members:manage", "building:manage", "finance:manage",
+    "contractors:manage", "platform:admin",
   ],
 };
 
@@ -59,7 +61,16 @@ export type TerminalPrincipal = {
   canReport: boolean;
 };
 
-export type Principal = UserPrincipal | TerminalPrincipal;
+/** Prestataire porteur d'un lien d'intervention : un seul ticket, aucun autre accès. */
+export type ContractorPrincipal = {
+  kind: "contractor";
+  linkId: number;
+  buildingId: number;
+  ticketId: number;
+  label: string;
+};
+
+export type Principal = UserPrincipal | TerminalPrincipal | ContractorPrincipal;
 
 export type Membership = {
   buildingId: number;
@@ -99,6 +110,11 @@ export const jsonError = (error: unknown) => {
 };
 
 export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+
+export const generateToken = () => {
+  const token = randomBytes(32).toString("base64url");
+  return { token, tokenHash: hashToken(token), tokenHint: token.slice(-6) };
+};
 
 export const generateTerminalToken = () => {
   const token = randomBytes(32).toString("base64url");
@@ -161,7 +177,7 @@ const claimPendingMemberships = async (userId: string, email: string) => {
  * sur une éventuelle session utilisateur : une tablette de hall ne doit jamais
  * hériter des droits d'un compte resté connecté sur l'appareil.
  */
-export const resolvePrincipal = async (req: Request): Promise<Principal | null> => {
+export const resolvePrincipal = async (req: Request): Promise<UserPrincipal | TerminalPrincipal | null> => {
   const token = readTerminalToken(req);
   if (token) {
     const terminal = await resolveTerminal(token);

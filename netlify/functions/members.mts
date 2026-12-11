@@ -13,7 +13,7 @@ import {
   sendAccountActivationLink,
   type IdentityAccount,
 } from "../lib/identity.mts";
-import { readString, writeAudit } from "../lib/data.mts";
+import { readMoney, readString, writeAudit } from "../lib/data.mts";
 
 const ASSIGNABLE_ROLES: readonly Role[] = ROLES.filter((r) => r !== "platform_admin");
 
@@ -69,7 +69,7 @@ const grantMembership = async (
 
 const pendingNotice = (email: string) =>
   `${email} est enregistré comme copropriétaire en attente. L'accès s'activera automatiquement ` +
-  `dès sa première connexion avec cette adresse (bouton « Créer un compte » sur l'écran de connexion). ` +
+  `dès sa première connexion avec cette adresse. ` +
   `Vous pouvez aussi relancer l'envoi de l'invitation depuis la liste d'attente.`;
 
 const sendPendingAccessLink = async (email: string) => {
@@ -162,7 +162,7 @@ export default async (req: Request, context: Context) => {
 
     if (req.method === "GET") {
       const rows = await db
-        .select({ id: buildingMembers.id, userId: buildingMembers.userId, email: users.email, fullName: users.fullName, role: buildingMembers.role, unitLabel: buildingMembers.unitLabel, shareLabel: buildingMembers.shareLabel })
+        .select({ id: buildingMembers.id, userId: buildingMembers.userId, email: users.email, fullName: users.fullName, role: buildingMembers.role, unitLabel: buildingMembers.unitLabel, shareLabel: buildingMembers.shareLabel, quarterlyCall: buildingMembers.quarterlyCall, balance: buildingMembers.balance })
         .from(buildingMembers)
         .innerJoin(users, eq(buildingMembers.userId, users.id))
         .where(eq(buildingMembers.buildingId, ctx.buildingId));
@@ -171,7 +171,7 @@ export default async (req: Request, context: Context) => {
       const activation = await listActivationStates().catch((error) => { console.error("État d'activation Identity indisponible:", error); return null; });
 
       return Response.json({
-        members: rows.map(({ userId, ...member }) => ({ ...member, activated: activation ? (activation.get(userId) ?? false) : null })),
+        members: rows.map(({ userId, ...member }) => ({ ...member, quarterlyCall: Number(member.quarterlyCall), balance: Number(member.balance), activated: activation ? (activation.get(userId) ?? false) : null })),
         pendingMembers: waiting.map((row) => ({ id: row.id, email: row.email, fullName: row.fullName, role: row.role, unitLabel: row.unitLabel, invitationSent: row.invitationSent, createdAt: row.createdAt.toISOString() })),
         assignableRoles: ASSIGNABLE_ROLES,
         identityAdminAvailable: activation !== null,
@@ -267,9 +267,25 @@ export default async (req: Request, context: Context) => {
       const role = assertAssignableRole(body.role ?? target.role);
       if (target.role === "manager" && role !== "manager" && (await countManagers(ctx.buildingId, memberId)) === 0) throw new HttpError(409, "Impossible de retirer le dernier gestionnaire de l'immeuble");
 
-      const [updated] = await db.update(buildingMembers).set({ role, unitLabel: readString(body.unitLabel, "lot", { max: 80, required: false }) || target.unitLabel, shareLabel: readString(body.shareLabel, "quotité", { max: 40, required: false }) || target.shareLabel }).where(scope).returning();
-      await writeAudit(ctx, { action: "member.updated", entityType: "building_member", entityId: updated.id, summary: `Rôle du membre #${updated.id} défini à « ${updated.role} ».` });
-      return Response.json({ id: updated.id, role: updated.role, unitLabel: updated.unitLabel });
+      const financeTouched = body.quarterlyCall !== undefined || body.balance !== undefined;
+      if (financeTouched && !ctx.can("finance:manage")) throw new HttpError(403, "Droits insuffisants");
+
+      const patch = {
+        role,
+        unitLabel: body.unitLabel === undefined ? target.unitLabel : readString(body.unitLabel, "lot", { max: 80, required: false }),
+        shareLabel: body.shareLabel === undefined ? target.shareLabel : readString(body.shareLabel, "quotité", { max: 40, required: false }),
+        quarterlyCall: readMoney(body.quarterlyCall, "appel de fonds") ?? target.quarterlyCall,
+        balance: readMoney(body.balance, "solde") ?? target.balance,
+      };
+      const [updated] = await db.update(buildingMembers).set(patch).where(scope).returning();
+
+      const changes = [
+        role !== target.role ? `rôle « ${role} »` : null,
+        patch.unitLabel !== target.unitLabel || patch.shareLabel !== target.shareLabel ? "lot / quotité" : null,
+        financeTouched ? "situation financière" : null,
+      ].filter(Boolean);
+      await writeAudit(ctx, { action: "member.updated", entityType: "building_member", entityId: updated.id, summary: `Membre #${updated.id} mis à jour${changes.length ? ` : ${changes.join(", ")}` : ""}.` });
+      return Response.json({ id: updated.id, role: updated.role, unitLabel: updated.unitLabel, shareLabel: updated.shareLabel, quarterlyCall: Number(updated.quarterlyCall), balance: Number(updated.balance) });
     }
 
     if (req.method === "DELETE") {

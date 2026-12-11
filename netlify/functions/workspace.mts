@@ -132,7 +132,7 @@ export default async (req: Request) => {
           fileType: d.fileType,
           access: d.access,
           updatedOn: d.updatedOn,
-          // Le contenu binaire n'est pas encore stocké (Netlify Blobs à venir).
+          sizeBytes: d.sizeBytes,
           available: d.storageKey !== null,
         })),
         activity: activity.map((a) => ({
